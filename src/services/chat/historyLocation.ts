@@ -22,7 +22,7 @@ type PermissionedDirectory = FileSystemDirectoryHandle & {
 type DirectoryWithFiles = FileSystemDirectoryHandle & {
   values: () => AsyncIterableIterator<FileSystemFileHandle | FileSystemDirectoryHandle>
 }
-type ExistingHistory = { directory: FileSystemDirectoryHandle; archive: FileSystemFileHandle }
+type ExistingHistory = { directory: FileSystemDirectoryHandle; archive: FileSystemFileHandle; remaining: FileSystemFileHandle[] }
 const isLegacyFile = (name: string) => name === indexName || name === mirrorName
 
 type LocationState = {
@@ -101,15 +101,14 @@ const saveArchive = (location: HistoryLocation) => {
       ) {
         return
       }
-      const file = await location.directory.getFileHandle(location.fileName, { create: true })
-      const writer = await file.createWritable()
-      try {
-        await writer.write(blob)
-        await writer.close()
-      } catch (error) {
-        await writer.abort().catch(() => {})
-        throw error
+      // 旧版可能由多个浏览器共用同一文件，首次写入时也要分配独立文件。
+      if (!location.independent) {
+        const fresh = newLocation(location.directory)
+        await writeHistoryLocation(fresh)
+        location = fresh
+        set({ location })
       }
+      await writeArchive(location, blob)
       if (get().location === location) {
         set({ failed: false })
       }
@@ -183,22 +182,57 @@ export const bindHistoryLocation = () => {
 
 const managedArchive = /^chat-demo-history-.+\.zip$/i
 const exportedArchive = /^deepseek_data-.+\.zip$/i
-const newArchiveName = () => `chat-demo-history-${createId()}.zip`
+const newLocation = (directory: FileSystemDirectoryHandle): HistoryLocation => ({
+  directory,
+  fileName: `chat-demo-history-${createId()}.zip`,
+  independent: true,
+})
 
-const findHistoryArchive = async (directory: DirectoryWithFiles) => {
-  let newest: { handle: FileSystemFileHandle; lastModified: number } | undefined
+const writeArchive = async ({ directory, fileName }: HistoryLocation, blob: Blob) => {
+  let created = false
+  const file = await directory.getFileHandle(fileName).catch((error: unknown) => {
+    if (!(error instanceof DOMException && error.name === 'NotFoundError')) {
+      throw error
+    }
+    created = true
+    return directory.getFileHandle(fileName, { create: true })
+  })
+  try {
+    const writer = await file.createWritable()
+    try {
+      await writer.write(blob)
+      await writer.close()
+    } catch (error) {
+      await writer.abort().catch(() => {})
+      throw error
+    }
+  } catch (error) {
+    if (created) {
+      await file.getFile().then(async (current) => {
+        if (!current.size) {
+          await directory.removeEntry(fileName)
+        }
+      }).catch(reportStorageError('remove empty backup'))
+    }
+    throw error
+  }
+}
+
+const findHistoryArchives = async (directory: DirectoryWithFiles) => {
+  const candidates: { handle: FileSystemFileHandle; lastModified: number }[] = []
   for await (const handle of directory.values()) {
     if (handle.kind !== 'file' ||
         (!managedArchive.test(handle.name) && !exportedArchive.test(handle.name) && !isLegacyFile(handle.name))) {
       continue
     }
-    const { lastModified } = await handle.getFile()
-    if (!newest || lastModified > newest.lastModified ||
-        (lastModified === newest.lastModified && handle.name < newest.handle.name)) {
-      newest = { handle, lastModified }
+    const { lastModified, size } = await handle.getFile()
+    if (size) {
+      candidates.push({ handle, lastModified })
     }
   }
-  return newest?.handle
+  return candidates
+    .sort((a, b) => b.lastModified - a.lastModified || a.handle.name.localeCompare(b.handle.name))
+    .map(({ handle }) => handle)
 }
 
 const saveNewLocation = async (location: HistoryLocation) => {
@@ -212,9 +246,8 @@ const saveNewLocation = async (location: HistoryLocation) => {
   }
 }
 
-const restoreExistingHistory = async ({ directory, archive }: ExistingHistory) => {
-  const reuseArchive = managedArchive.test(archive.name)
-  const location = { directory, fileName: reuseArchive ? archive.name : newArchiveName() }
+const restoreExistingHistory = async ({ directory, archive, remaining }: ExistingHistory) => {
+  const location = newLocation(directory)
   try {
     if (timer !== undefined) {
       await flushHistoryLocationSave()
@@ -237,13 +270,14 @@ const restoreExistingHistory = async ({ directory, archive }: ExistingHistory) =
     })
   } catch (error) {
     reportStorageError('restore history directory')(error)
-    set({ pendingRestore: null, restoreFailed: true })
+    const [next, ...rest] = remaining
+    set({
+      pendingRestore: next ? { directory, archive: next, remaining: rest } : null,
+      restoreFailed: true,
+    })
     return
   }
-  // 手动导出的文件保留为快照，后续自动保存到独立文件。
-  if (!reuseArchive) {
-    await saveArchive(location)
-  }
+  await saveArchive(location)
 }
 
 export const cancelHistoryLocationRestore = () => {
@@ -281,23 +315,29 @@ export const chooseHistoryLocation = async () => {
     const previous = await readHistoryLocation()
     const sameDirectory = previous && await directory.isSameEntry(previous.directory)
     if (sameDirectory && managedArchive.test(previous.fileName)) {
-      await saveNewLocation({ directory, fileName: previous.fileName })
+      await saveNewLocation({ ...previous, directory })
       return
     }
     const hasChats = (await loadSessionSummaries()).length > 0 || useChatStore.getState().sessions.length > 0
     // 单 JSON 是浏览器数据的镜像。直接沿用原库可保留附件、消息分支及 API 元数据。
     if (sameDirectory && previous.fileName === mirrorName && hasChats) {
-      await saveNewLocation({ directory, fileName: newArchiveName() })
+      await saveNewLocation(newLocation(directory))
       return
     }
-    const archive = sameDirectory && isLegacyFile(previous.fileName)
-      ? await directory.getFileHandle(previous.fileName)
-      : await findHistoryArchive(directory)
+    const candidates = await findHistoryArchives(directory)
+    if (sameDirectory && isLegacyFile(previous.fileName)) {
+      candidates.sort((a, b) => Number(b.name === previous.fileName) - Number(a.name === previous.fileName))
+    }
+    const [archive, ...remaining] = candidates
     if (!archive) {
-      await saveNewLocation({ directory, fileName: newArchiveName() })
+      if (sameDirectory && isLegacyFile(previous.fileName)) {
+        set({ restoreFailed: true })
+        return
+      }
+      await saveNewLocation(newLocation(directory))
       return
     }
-    const selection = { directory, archive }
+    const selection = { directory, archive, remaining }
     if (hasChats || useDrafts.getState().drafts.size) {
       set({ pendingRestore: selection })
     } else {

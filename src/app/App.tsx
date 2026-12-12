@@ -1,4 +1,5 @@
-import { useEffect } from 'react'
+import { onStaleHistory } from '../services/chat/db.js'
+import { useEffect, useState } from 'react'
 import { useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
 import { bindHistoryLocation, initHistoryLocation, retryHistoryLocationSave, useHistoryLocation } from '../services/chat/historyLocation.js'
@@ -44,6 +45,8 @@ export const App = () => {
   // 移动端侧边栏以独立抽屉管理开合状态
   const siderCollapsed = useSettings((state) => state.siderCollapsed) && !isMobile
   const ready = useChatStore((state) => state.ready)
+  const [staleHistory, setStaleHistory] = useState(false)
+  useEffect(() => onStaleHistory(() => setStaleHistory(true)), [])
   const directorySaveError = useHistoryLocation((state) => state.failed && state.location !== null && !state.open)
   const initError = useChatStore((state) => state.initError)
   const saveError = useChatStore((state) => Object.values(state.sessionSaveErrors).some(Boolean))
@@ -137,7 +140,14 @@ export const App = () => {
               </Button>
             </div>
           )}
-          {saveError ? (
+          {staleHistory ? (
+            <div className={styles.saveError} role="alert">
+              <span>{t('historyChangedElsewhere')}</span>
+              <Button variant="outlined" size="s" onClick={() => window.location.reload()}>
+                {t('reloadHistory')}
+              </Button>
+            </div>
+          ) : saveError ? (
             <div className={styles.saveError} role="alert">
               <span>{t('sessionSaveFailed')}</span>
               <Button

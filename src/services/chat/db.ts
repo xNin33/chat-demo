@@ -1,4 +1,4 @@
-import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
+import { openDB, type DBSchema, type StoreNames, type IDBPDatabase } from 'idb'
 import { readDiskFile, removeDiskFile, writeDiskFile, type DiskFile } from '../localAttachments.js'
 import { toSessionSummary, type Session, type SessionSummary } from './types.js'
 import { useBrowserAttachments } from './storageMode.js'
@@ -6,7 +6,7 @@ import { useBrowserAttachments } from './storageMode.js'
 /** IndexedDB 存储结构版本；新增或调整存储、索引时递增。 */
 const DB_VERSION = 13
 
-export type HistoryLocation = { directory: FileSystemDirectoryHandle; fileName: string }
+export type HistoryLocation = { directory: FileSystemDirectoryHandle; fileName: string; independent?: boolean }
 
 /** 文件原件按附件的本地 id 存储，所有引用同一 id 的消息共用一份；用于缩略图、打开查看，以及没有 serverId 时补传。 */
 export type StoredFile = {
@@ -18,7 +18,7 @@ export type StoredFile = {
 type StoredSessionSummary = SessionSummary & { fileIds: string[] }
 
 interface ChatDB extends DBSchema {
-  storagePreferences: { key: 'historyLocation'; value: HistoryLocation | null }
+  storagePreferences: { key: 'historyLocation' | 'historyRevision'; value: HistoryLocation | null | number }
   /** 当前使用的会话，界面读写都在这里 */
   sessions: { key: string; value: Session }
   sessionSummaries: {
@@ -89,9 +89,67 @@ export const loadSessionSummaries = async (): Promise<SessionSummary[]> =>
 export const loadSession = async (id: string): Promise<Session | undefined> =>
   (await getDB()).get('sessions', id)
 
-export const readHistoryLocation = async () => (await getDB()).get('storagePreferences', 'historyLocation')
-export const writeHistoryLocation = async (location: HistoryLocation | null) =>
-  (await getDB()).put('storagePreferences', location, 'historyLocation')
+// 版本和业务数据在同一事务内检查，避免其他页面在检查与写入之间替换历史。
+let revision: number | undefined
+const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('chat-demo-history') : null
+const stale = new EventTarget()
+export const onStaleHistory = (listener: () => void) => {
+  stale.addEventListener('change', listener)
+  return () => stale.removeEventListener('change', listener)
+}
+
+const readRevision = async () => {
+  const value = await (await getDB()).get('storagePreferences', 'historyRevision')
+  return typeof value === 'number' ? value : 0
+}
+
+export const initializeHistory = async () => {
+  revision = await readRevision()
+  await migrateAttachments()
+  return loadSessionSummaries()
+}
+
+if (channel) {
+  channel.onmessage = () => {
+    void readRevision().then((current) => {
+      if (revision !== undefined && current !== revision) {
+        stale.dispatchEvent(new Event('change'))
+      }
+    }).catch(reportStorageError('check history revision'))
+  }
+}
+
+const beginWrite = async <T extends StoreNames<ChatDB>[]>(stores: T) => {
+  const tx = (await getDB()).transaction(['storagePreferences', ...stores] as const, 'readwrite')
+  const current = await tx.objectStore('storagePreferences').get('historyRevision')
+  if ((current ?? 0) !== revision) {
+    stale.dispatchEvent(new Event('change'))
+    throw new Error('History changed in another tab. Reload to continue.')
+  }
+  return tx
+}
+
+const advanceRevision = (next: number) => {
+  revision = next
+  channel?.postMessage(next)
+}
+
+export const readHistoryLocation = async () => {
+  const value = await (await getDB()).get('storagePreferences', 'historyLocation')
+  return typeof value === 'number' ? undefined : value
+}
+
+export const writeHistoryLocation = async (location: HistoryLocation | null) => {
+  const tx = await beginWrite([])
+  const next = (revision ?? 0) + 1
+  const preferences = tx.objectStore('storagePreferences')
+  await Promise.all([
+    preferences.put(location, 'historyLocation'),
+    preferences.put(next, 'historyRevision'),
+    tx.done,
+  ])
+  advanceRevision(next)
+}
 
 const historyListeners = new Set<() => void>()
 export const onHistoryChanged = (listener: () => void) => {
@@ -118,7 +176,7 @@ export const saveSession = (session: Session, files: StoredFile[] = []): Promise
 
 const writeSession = async (session: Session, files: StoredFile[]): Promise<void> => {
   await saveFiles(files)
-  const tx = (await getDB()).transaction(['sessions', 'sessionSummaries'], 'readwrite')
+  const tx = await beginWrite(['sessions', 'sessionSummaries'])
   await Promise.all([
     (async () => {
       try {
@@ -140,7 +198,7 @@ const writeSession = async (session: Session, files: StoredFile[]): Promise<void
 
 /** 未打开的会话也可重命名，只读取该会话，原子更新详情和列表。 */
 export const renameSession = async (id: string, title: string): Promise<void> => {
-  const tx = (await getDB()).transaction(['sessions', 'sessionSummaries'], 'readwrite')
+  const tx = await beginWrite(['sessions', 'sessionSummaries'])
   await Promise.all([
     (async () => {
       try {
@@ -162,7 +220,7 @@ export const renameSession = async (id: string, title: string): Promise<void> =>
 }
 
 export const setSessionsPinned = async (ids: ReadonlySet<string>, pinned: boolean): Promise<void> => {
-  const tx = (await getDB()).transaction(['sessions', 'sessionSummaries'], 'readwrite')
+  const tx = await beginWrite(['sessions', 'sessionSummaries'])
   const sessions = tx.objectStore('sessions')
   const summaries = tx.objectStore('sessionSummaries')
   await Promise.all([
@@ -189,7 +247,7 @@ export const setSessionsPinned = async (ids: ReadonlySet<string>, pinned: boolea
 export const deleteSession = async (sessionId: string): Promise<void> => {
   await flushSaves()
   const removed: DiskFile[] = []
-  const tx = (await getDB()).transaction(['sessions', 'sessionSummaries', 'files'], 'readwrite')
+  const tx = await beginWrite(['sessions', 'sessionSummaries', 'files'])
   await Promise.all([
     (async () => {
       try {
@@ -235,6 +293,15 @@ const putFiles = (store: 'files' | 'filesStaging', files: StoredFile[]): Promise
   return task
 }
 
+const putFile = async (store: 'files' | 'filesStaging', file: StoredFile | DiskFile) => {
+  if (store === 'filesStaging') {
+    await (await getDB()).put(store, file)
+    return
+  }
+  const tx = await beginWrite(['files'])
+  await Promise.all([tx.objectStore('files').put(file), tx.done])
+}
+
 const writeFiles = async (store: 'files' | 'filesStaging', files: StoredFile[]) => {
   const db = await getDB()
   if (useBrowserAttachments && store === 'filesStaging') {
@@ -246,7 +313,7 @@ const writeFiles = async (store: 'files' | 'filesStaging', files: StoredFile[]) 
     const previous = await db.get(store, file.id)
     if (useBrowserAttachments) {
       if (!previous) {
-        await db.put(store, file)
+        await putFile(store, file)
       }
       continue
     }
@@ -256,7 +323,7 @@ const writeFiles = async (store: 'files' | 'filesStaging', files: StoredFile[]) 
     }
     const reference = await writeDiskFile(file.id, file.blob)
     try {
-      await db.put(store, reference)
+      await putFile(store, reference)
     } catch (error) {
       await cleanFiles([reference])
       throw error
@@ -280,7 +347,7 @@ export const loadFile = async (id: string): Promise<Blob | undefined> => {
 }
 
 /** 写盘成功后才替换旧 Blob；失败时保留尚未迁移的原件。 */
-export const migrateAttachments = async (): Promise<void> => {
+const migrateAttachments = async (): Promise<void> => {
   if (useBrowserAttachments) {
     await clearStaging()
     return
@@ -367,10 +434,8 @@ export const updateStagingFileTypes = async (
  */
 export const commitStaging = async (location?: HistoryLocation): Promise<SessionSummary[]> => {
   const summaries: SessionSummary[] = []
-  const tx = (await getDB()).transaction(
-    ['sessions', 'sessionSummaries', 'files', 'sessionsStaging', 'filesStaging', 'storagePreferences'],
-    'readwrite'
-  )
+  const tx = await beginWrite(['sessions', 'sessionSummaries', 'files', 'sessionsStaging', 'filesStaging'])
+  const next = (revision ?? 0) + 1
   const oldFiles = await tx.objectStore('files').getAll()
   const move = async (from: 'sessionsStaging' | 'filesStaging', to: 'sessions' | 'files') => {
     try {
@@ -412,8 +477,10 @@ export const commitStaging = async (location?: HistoryLocation): Promise<Session
     move('sessionsStaging', 'sessions'),
     move('filesStaging', 'files'),
     saveLocation(),
+    tx.objectStore('storagePreferences').put(next, 'historyRevision'),
     tx.done,
   ])
+  advanceRevision(next)
   await cleanFiles(oldFiles.filter((file): file is DiskFile => 'diskId' in file))
   notifyHistoryChanged()
   // 直接返回本次提交的列表，调用方无需在替换成功后再发起可能失败的读取。

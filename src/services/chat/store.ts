@@ -326,8 +326,7 @@ export const initChat = (): Promise<void> => {
   set({ initError: false })
   initTask = (async () => {
     try {
-      await db.withStagingLock(db.migrateAttachments)
-      const summaries = await db.loadSessionSummaries()
+      const summaries = await db.withStagingLock(db.initializeHistory)
       if (epoch === historyEpoch) {
         set({ ready: true, sessions: sortSessions(summaries) })
       }

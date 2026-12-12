@@ -33,6 +33,7 @@ export const HistoryLocationDialog = () => {
           </>
         }
       >
+        {restoreFailed && <div role="alert">{t('historyTryOlder')}</div>}
         {t('historyDirectoryRestoreDescription', { name: pendingRestore.archive.name })}
       </Modal>
     )

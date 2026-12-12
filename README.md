@@ -32,6 +32,8 @@ On Windows, double-click [`restart-server.cmd`](restart-server.cmd) after instal
 
 Chats are stored in IndexedDB. Desktop browsers with a directory picker can automatically back up chats and available images to `chat-demo-history-*.zip`. Selecting a folder with existing backups loads the most recently modified supported backup, with confirmation if the browser already contains chats or drafts. Manually exported `deepseek_data-*.zip` files remain independent snapshots.
 
+After a restore, the browser writes automatic backups to a new ZIP and keeps the source file intact. Empty files are skipped. If a backup fails to load, you can confirm whether to try the next one. Replacing history or switching backup folders pauses saving in other open tabs. Copy any unsaved text before reloading those tabs.
+
 When upgrading from a JSON version, select the previous folder when prompted. For `chat_session_index.json`, the app stages the indexed sessions and original attachments before committing them to browser storage. For the `chat-demo-history.json` mirror, the app keeps the original chats and attachments if the same browser already has chats, or restores the JSON if the browser is empty. Subsequent backups use a new ZIP. Choose browser storage to skip folder setup, or select a folder later under Settings → Data management.
 
 Your API key and settings are stored in localStorage. GitHub Pages and mobile production builds store original attachments in IndexedDB. The local desktop service and development mode keep originals in the project's `attachments/` folder and references in IndexedDB. Sending messages, uploading attachments, and using speech features sends the relevant content to the configured API service.
