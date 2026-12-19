@@ -6,14 +6,15 @@ import type {
   MessageComposer,
 } from '../chatInput/messageComposer.js'
 
-/** 读取主题里的时长与曲线，减少动态效果时时长为 0。 */
-const motion = () => {
+/** 小幅编辑比整屏展开更快，减少动态效果时沿用主题的 0ms。 */
+const motion = (distance: number) => {
   const style = getComputedStyle(document.body)
   const raw = style.getPropertyValue('--ds-transition-duration-slow').trim()
   const value = parseFloat(raw)
   const duration = raw.endsWith('ms') ? value : value * 1000
+  const travel = Math.min(1, Math.abs(distance) / 500)
   return {
-    duration: Number.isFinite(duration) ? duration : 300,
+    duration: (Number.isFinite(duration) ? duration : 300) * (0.72 + 0.4 * travel),
     easing: style.getPropertyValue('--ds-sheet-ease').trim() || 'cubic-bezier(0.32, 0.72, 0, 1)',
   }
 }
@@ -24,7 +25,9 @@ const motion = () => {
  */
 const swappedContent = (composer: HTMLElement, all = false) =>
   Array.from(
-    composer.querySelectorAll<HTMLElement>(all ? ':scope > *' : ':scope > :not([data-island-keep])')
+    composer.querySelectorAll<HTMLElement>(
+      all ? '[data-island-content] > *' : '[data-island-content] > :not([data-island-keep])'
+    )
   )
 
 /**
@@ -42,17 +45,18 @@ export const useComposerIsland = (enabled: boolean) => {
   const present = enabled ? state : null
   const latest = useRef(present)
   latest.current = present
-  /** 本组件发起的动画；中途切换时只取消这些，不影响内容自身的 CSS 动画 */
-  const running = useRef<Animation[]>([])
+  /** 每个元素只接管自己的过渡，拖动外框时不打断正文的淡入。 */
+  const running = useRef(new Map<Element, Animation>())
 
   const play = (element: Element, keyframes: Keyframe[], options: KeyframeAnimationOptions) => {
+    running.current.get(element)?.cancel()
     const animation = element.animate(keyframes, options)
-    running.current.push(animation)
+    running.current.set(element, animation)
     return animation
   }
   const cancelRunning = () => {
     running.current.forEach((animation) => animation.cancel())
-    running.current = []
+    running.current.clear()
   }
 
   const open = useCallback((panel: MessageComposer) => {
@@ -62,7 +66,7 @@ export const useComposerIsland = (enabled: boolean) => {
     }
     setState((current) => ({
       panel,
-      restHeight: current?.restHeight ?? composer.offsetHeight,
+      restHeight: current?.restHeight ?? composer.getBoundingClientRect().height,
       exiting: false,
     }))
   }, [])
@@ -78,23 +82,30 @@ export const useComposerIsland = (enabled: boolean) => {
     // 占位保持展开前的高度；输入框改为贴底的绝对定位后按新内容测出展开高度，再从原高度长上去。
     slot.style.setProperty('--composer-rest-height', `${current.restHeight}px`)
     composer.dataset.island = ''
-    const { duration, easing } = motion()
-    const height = composer.offsetHeight
     cancelRunning()
-    play(composer, [{ height: `${current.restHeight}px` }, { height: `${height}px` }], {
-      duration,
-      easing,
-    })
-    if (maskRef.current) {
-      play(maskRef.current, [{ opacity: 0 }, { opacity: 1 }], { duration, easing })
-    }
-    for (const element of swappedContent(composer)) {
-      play(element, [{ opacity: 0 }, { opacity: 1 }], {
-        duration: duration * 0.6,
-        delay: duration * 0.1,
-        easing: 'ease-out',
-        fill: 'backwards',
-      })
+    const height = composer.getBoundingClientRect().height
+    const timing = motion(height - current.restHeight)
+    if (timing.duration) {
+      play(composer, [{ height: `${current.restHeight}px` }, { height: `${height}px` }], timing)
+      if (maskRef.current) {
+        play(maskRef.current, [{ opacity: 0 }, { opacity: 1 }], timing)
+      }
+      for (const element of swappedContent(composer)) {
+        const header = element.tagName === 'HEADER'
+        play(
+          element,
+          [
+            { opacity: 0, transform: `translateY(${header ? 0 : 8}px)` },
+            { opacity: 1, transform: 'none' },
+          ],
+          {
+            duration: timing.duration * 0.7,
+            delay: header ? 0 : timing.duration * 0.1,
+            easing: 'ease-out',
+            fill: 'backwards',
+          }
+        )
+      }
     }
     return () => {
       cancelRunning()
@@ -124,47 +135,66 @@ export const useComposerIsland = (enabled: boolean) => {
     }
     // 先记下当前的实际高度和透明度，展开途中收起也能接上。
     const mask = maskRef.current
-    const from = getComputedStyle(composer).height
+    const from = composer.getBoundingClientRect().height
     const maskFrom = mask ? getComputedStyle(mask).opacity : '1'
-    const outgoing = swappedContent(composer).map((element) => ({
-      element,
-      opacity: getComputedStyle(element).opacity,
-    }))
+    const outgoing = swappedContent(composer).map((element) => {
+      const { opacity, transform } = getComputedStyle(element)
+      return { element, opacity, transform }
+    })
     cancelRunning()
-    const duration = Math.min(motion().duration, 160)
+    const timing = motion(from - current.restHeight)
+    const duration = timing.duration * 0.8
     if (duration === 0) {
       flushSync(() => setState(null))
       return
     }
     composer.inert = true
-    const options = { duration, easing: 'cubic-bezier(0.2, 0.65, 0.3, 1)', fill: 'forwards' } as const
+    // 下拉松手直接减速，点击关闭则从静止开始加速。
+    const easing = composer.hasAttribute('data-pulling')
+      ? timing.easing
+      : 'cubic-bezier(0.3, 0, 0.2, 1)'
+    const options = { duration, easing, fill: 'forwards' } as const
     const shrink = play(
       composer,
-      [{ height: from }, { height: `${current.restHeight}px` }],
+      [{ height: `${from}px` }, { height: `${current.restHeight}px` }],
       options
     )
     if (mask) {
       play(mask, [{ opacity: maskFrom }, { opacity: 0 }], options)
     }
-    const fades = outgoing.map(({ element, opacity }) =>
-      play(element, [{ opacity }, { opacity: 0 }], {
-        duration: duration * 0.3,
-        easing: 'ease-in',
-        fill: 'forwards',
-      })
+    const fades = outgoing.map(({ element, opacity, transform }) =>
+      play(
+        element,
+        [
+          { opacity, transform },
+          { opacity: 0, transform: 'translateY(4px)' },
+        ],
+        {
+          duration: duration * 0.55,
+          easing: 'ease-in',
+          fill: 'forwards',
+        }
+      )
     )
     Promise.all(fades.map((animation) => animation.finished)).then(
       () => {
-        if (!composer.inert || !running.current.includes(shrink)) {
+        if (!composer.inert || running.current.get(composer) !== shrink) {
           return
         }
         flushSync(() => setState((value) => value && { ...value, exiting: true }))
         fades.forEach((animation) => animation.cancel())
         for (const element of swappedContent(composer, current.panel.kind === 'text')) {
-          play(element, [{ opacity: 0 }, { opacity: 1 }], {
-            duration: duration * 0.5,
-            easing: 'ease-out',
-          })
+          play(
+            element,
+            [
+              { opacity: 0, transform: 'translateY(4px)' },
+              { opacity: 1, transform: 'none' },
+            ],
+            {
+              duration: duration * 0.4,
+              easing: 'ease-out',
+            }
+          )
         }
       },
       () => {}
@@ -179,33 +209,45 @@ export const useComposerIsland = (enabled: boolean) => {
   const selectingText = present?.panel.kind === 'text' && !present.exiting
   useLayoutEffect(() => {
     const composer = composerRef.current
-    if (!selectingText || !composer) {
+    const mask = maskRef.current
+    if (!selectingText || !composer || !mask) {
       return
     }
     let start: Touch | null = null
     let startHeight = 0
+    let startOpacity = 1
     let distance = 0
+    let lastTime = 0
+    let velocity = 0
     let inText = false
     const hasSelection = () => {
       const selection = window.getSelection()
       return selection && !selection.isCollapsed && composer.contains(selection.anchorNode)
     }
+    const resetPull = () => {
+      delete composer.dataset.pulling
+      composer.style.removeProperty('height')
+      mask.style.removeProperty('opacity')
+    }
     const release = (dismiss: boolean) => {
       start = null
-      if (!composer.style.height) {
+      if (!composer.hasAttribute('data-pulling')) {
         return
       }
-      if (dismiss) {
+      if (dismiss || composer.inert) {
         close()
-        composer.style.removeProperty('height')
-      } else {
-        const from = composer.offsetHeight
-        composer.style.removeProperty('height')
-        const { duration, easing } = motion()
-        play(composer, [{ height: `${from}px` }, { height: `${composer.offsetHeight}px` }], {
-          duration: Math.min(duration, 160),
-          easing,
-        })
+        resetPull()
+        return
+      }
+      const height = composer.style.height
+      const opacity = mask.style.opacity
+      resetPull()
+      const timing = motion(distance)
+      if (timing.duration) {
+        // 轻拉回弹时面板与遮罩一起恢复。
+        const target = composer.getBoundingClientRect().height
+        play(composer, [{ height }, { height: `${target}px` }], timing)
+        play(mask, [{ opacity }, { opacity: 1 }], timing)
       }
     }
     const begin = (event: TouchEvent) => {
@@ -220,9 +262,11 @@ export const useComposerIsland = (enabled: boolean) => {
       inText = Boolean(body)
       start = event.touches[0]
       distance = 0
+      lastTime = event.timeStamp
+      velocity = 0
     }
     const move = (event: TouchEvent) => {
-      if (!start) {
+      if (!start || composer.inert) {
         return
       }
       const touch = event.touches[0]
@@ -231,7 +275,7 @@ export const useComposerIsland = (enabled: boolean) => {
         return
       }
       const dy = touch.clientY - start.clientY
-      if (!composer.style.height) {
+      if (!composer.hasAttribute('data-pulling')) {
         const dx = Math.abs(touch.clientX - start.clientX)
         if (Math.max(Math.abs(dy), dx) < 5) {
           return
@@ -240,14 +284,24 @@ export const useComposerIsland = (enabled: boolean) => {
           start = null
           return
         }
-        startHeight = composer.offsetHeight
-        cancelRunning()
+        startHeight = composer.getBoundingClientRect().height
+        startOpacity = Number(getComputedStyle(mask).opacity)
+        running.current.get(composer)?.cancel()
+        running.current.get(mask)?.cancel()
+        composer.dataset.pulling = ''
       }
       event.preventDefault()
+      velocity = (dy - distance) / Math.max(1, event.timeStamp - lastTime)
+      lastTime = event.timeStamp
       distance = Math.max(0, dy)
-      composer.style.height = `${Math.max(latest.current?.restHeight ?? 0, startHeight - distance)}px`
+      const travel = Math.max(0, startHeight - (latest.current?.restHeight ?? 0))
+      composer.style.height = `${startHeight - Math.min(travel, distance)}px`
+      mask.style.opacity = String(startOpacity * Math.max(0, 1 - distance / Math.max(96, travel)))
     }
-    const end = (event: TouchEvent) => release(event.type === 'touchend' && distance >= 48)
+    const end = (event: TouchEvent) => {
+      const flick = event.timeStamp - lastTime < 100 && velocity > 0.55 && distance >= 24
+      release(event.type === 'touchend' && (distance >= 48 || flick))
+    }
     composer.addEventListener('touchstart', begin, { passive: true })
     composer.addEventListener('touchmove', move, { passive: false })
     composer.addEventListener('touchend', end)
@@ -257,7 +311,7 @@ export const useComposerIsland = (enabled: boolean) => {
       composer.removeEventListener('touchmove', move)
       composer.removeEventListener('touchend', end)
       composer.removeEventListener('touchcancel', end)
-      composer.style.removeProperty('height')
+      resetPull()
     }
   }, [selectingText, close])
 

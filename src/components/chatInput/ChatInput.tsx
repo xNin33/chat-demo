@@ -151,12 +151,30 @@ const Input = ({ sessionId, composerRef, messageComposer, onCloseMessageComposer
     setAttachmentOpen(false)
     cancelVoice()
     const textarea = textareaRef.current
-    if (panelKey?.startsWith('edit:') && textarea) {
-      textarea.focus({ preventScroll: true })
-      const end = textarea.value.length
-      textarea.setSelectionRange(end, end)
-      textarea.scrollTop = textarea.scrollHeight
+    if (!panelKey?.startsWith('edit:') || !textarea) {
+      return
     }
+    textarea.focus({ preventScroll: true })
+    const end = textarea.value.length
+    textarea.setSelectionRange(end, end)
+    textarea.scrollTop = textarea.scrollHeight
+
+    // 键盘通常在聚焦后才压缩视口。仅跟随原本可见的末尾，保留用户主动上滚的位置。
+    let height = textarea.clientHeight
+    const observer = new ResizeObserver(() => {
+      const next = textarea.clientHeight
+      if (
+        next < height &&
+        document.activeElement === textarea &&
+        textarea.selectionStart === textarea.value.length &&
+        textarea.scrollTop + height >= textarea.scrollHeight - 1
+      ) {
+        textarea.scrollTop = textarea.scrollHeight
+      }
+      height = next
+    })
+    observer.observe(textarea)
+    return () => observer.disconnect()
   }, [cancelVoice, panelKey])
 
   // 移动端录音时用频谱替代输入框内容
@@ -224,6 +242,21 @@ const Input = ({ sessionId, composerRef, messageComposer, onCloseMessageComposer
     <DraftAttachments items={draft.attachments} onRetry={retryFile} onRemove={removeFile} />
   )
 
+  const header = panel && (
+    <header className={styles.islandHeader}>
+      {panel.kind === 'text' && <span className={styles.grabber} aria-hidden />}
+      <span className={styles.islandTitle}>
+        {t(panel.kind === 'edit' ? 'editMessageInput' : 'selectMessageText')}
+      </span>
+      <IconButton
+        icon={<IconCloseOutline16 />}
+        tone="primary"
+        aria-label={t('close')}
+        onClick={close}
+      />
+    </header>
+  )
+
   return (
     <>
       <div
@@ -248,27 +281,16 @@ const Input = ({ sessionId, composerRef, messageComposer, onCloseMessageComposer
           }
         }}
       >
-        {panel && (
-          <header className={styles.islandHeader}>
-            {panel.kind === 'text' && <span className={styles.grabber} aria-hidden />}
-            <span className={styles.islandTitle}>
-              {t(panel.kind === 'edit' ? 'editMessageInput' : 'selectMessageText')}
-            </span>
-            <IconButton
-              icon={<IconCloseOutline16 />}
-              tone="primary"
-              aria-label={t('close')}
-              onClick={close}
-            />
-          </header>
-        )}
-        {/* 选择文本只展示可选择的消息原文；编辑复用同一个文本框，只替换其中的内容。 */}
         {panel?.kind === 'text' ? (
-          <div className={styles.selectableMessage} data-selectable-message-text>
-            {panel.text}
+          <div className={styles.islandContent} data-island-content>
+            {header}
+            <div className={styles.selectableMessage} data-selectable-message-text>
+              {panel.text}
+            </div>
           </div>
         ) : (
-          <>
+          <div className={styles.islandContent} data-island-content>
+            {header}
             {attachments}
             <div className={styles.textareaWrapper}>
               <textarea
@@ -399,7 +421,7 @@ const Input = ({ sessionId, composerRef, messageComposer, onCloseMessageComposer
                 </>
               </div>
             </div>
-          </>
+          </div>
         )}
         {dragging && !selecting ? <DragMask /> : null}
       </div>

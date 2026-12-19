@@ -14,15 +14,24 @@
   overflow: hidden;
 }
 
-/*
- * 「编辑」「选择文本」：输入框贴着底边向上展开，输入区换成对应内容，底部功能栏保留。
- * 内容从底部排起，高度动画中超出的部分从顶部裁掉，功能栏始终贴底不动。
- */
+.islandContent {
+  display: contents;
+}
+
+/* 只改变外框高度。内层按最终尺寸排版，避免每帧挤压文本框、改变光标或滚动位置。 */
 .wrapper[data-island] {
   position: absolute;
   inset: auto 0 0;
   justify-content: flex-end;
+  overflow: clip;
   cursor: auto;
+}
+
+.wrapper[data-island] .islandContent {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  max-height: calc(var(--composer-max-height) - 2px);
 }
 
 .islandHeader {
@@ -50,9 +59,13 @@
   max-height: none;
 }
 
-/* 选择文本：固定高度的面板，标题居中并带把手，不用灰色底。 */
+/* 选择文本时标题和原文跟随上沿，编辑时工具栏始终贴底。 */
 .wrapper[data-message-composer='text'] {
-  height: min(var(--composer-max-height), 75dvh);
+  justify-content: flex-start;
+}
+
+.wrapper[data-message-composer='text'] .islandContent {
+  height: calc(75dvh - 2px);
 }
 
 .wrapper[data-message-composer='text'] .islandHeader {
@@ -87,7 +100,16 @@
   margin-left: -18px;
   border-radius: 2px;
   background: var(--dsw-alias-border-l2);
+  transition:
+    scale var(--ds-transition-duration) var(--ds-ease-in-out),
+    background-color var(--ds-transition-duration) var(--ds-ease-in-out);
 }
+
+.wrapper[data-pulling] .grabber {
+  scale: 1.2 1;
+  background: var(--dsw-alias-label-tertiary);
+}
+
 /* 选择文本：标题栏下只放可自由选择的消息原文，填满面板，超出时在框内滚动。 */
 .selectableMessage {
   flex: 1 1 auto;
