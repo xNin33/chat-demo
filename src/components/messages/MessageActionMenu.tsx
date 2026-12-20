@@ -31,7 +31,7 @@ const shareMessage = async (text: string) => {
   }
 }
 
-/** 长按消息的操作菜单；「选择文本」把输入框原地换成可选择的消息文字。 */
+/** 长按消息的操作菜单，「选择文本」在独立底部面板展示消息原文。 */
 export const MessageActionMenu = ({
   point,
   content,

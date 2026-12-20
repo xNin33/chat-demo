@@ -1,51 +1,44 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import type {
-  ActiveMessageComposer,
-  CloseMessageComposer,
-  MessageComposer,
-} from '../chatInput/messageComposer.js'
+import type { UserMessage } from '../../services/chat/types.js'
 
-/** 小幅编辑比整屏展开更快，减少动态效果时沿用主题的 0ms。 */
-const motion = (distance: number) => {
+type Editor = { message: UserMessage; restHeight: number; exiting: boolean }
+
+/** 短消息收起也给草稿留足淡入时间，减少动态效果时沿用主题的 0ms。 */
+const motion = (distance: number, phase: 'open' | 'restore') => {
   const style = getComputedStyle(document.body)
   const raw = style.getPropertyValue('--ds-transition-duration-slow').trim()
   const value = parseFloat(raw)
-  const duration = raw.endsWith('ms') ? value : value * 1000
+  const ms = raw.endsWith('ms') ? value : value * 1000
+  const duration = Number.isFinite(ms) ? ms : 300
   const travel = Math.min(1, Math.abs(distance) / 500)
+  const restoring = phase === 'restore'
+  const curve = restoring ? '--ds-edit-restore-ease' : '--ds-sheet-ease'
   return {
-    duration: (Number.isFinite(duration) ? duration : 300) * (0.72 + 0.4 * travel),
-    easing: style.getPropertyValue('--ds-sheet-ease').trim() || 'cubic-bezier(0.32, 0.72, 0, 1)',
+    duration: duration * (restoring ? 1.15 + 0.25 * travel : 0.9 + 0.3 * travel),
+    easing: style.getPropertyValue(curve).trim() || 'ease-out',
   }
 }
 
-/**
- * 随模式替换的内容。编辑与输入共用标了 data-island-keep 的底部功能栏，不参与淡入；
- * 选择文本没有功能栏，从它收起时整个输入区都要淡入。
- */
-const swappedContent = (composer: HTMLElement, all = false) =>
+/** 编辑与输入共用底部功能栏，只有标题、正文和附件参与切换。 */
+const swappedContent = (composer: HTMLElement) =>
   Array.from(
-    composer.querySelectorAll<HTMLElement>(
-      all ? '[data-island-content] > *' : '[data-island-content] > :not([data-island-keep])'
-    )
+    composer.querySelectorAll<HTMLElement>('[data-island-content] > :not([data-island-keep])')
   )
 
 /**
- * 移动端「编辑」「选择文本」把输入框原地变成对应的面板，像灵动岛一样：
- * 输入框贴着底边向上长高，原位置留出同样高度的占位，消息列表不重排。
- *
- * 模式与外形分开管理：内容由 panel 决定，外形由输入框上的 data-island 决定。
- * 收起时外框和遮罩一起过渡，面板内容淡出后再显示原草稿。
+ * 移动端编辑时输入框贴底展开，保留原高度占位，避免消息列表重排。
+ * 恢复草稿后继续收拢外框，等遮罩淡出再撤掉占位。
  */
 export const useComposerIsland = (enabled: boolean) => {
   const composerRef = useRef<HTMLDivElement>(null)
   const slotRef = useRef<HTMLDivElement>(null)
   const maskRef = useRef<HTMLButtonElement>(null)
-  const [state, setState] = useState<(ActiveMessageComposer & { exiting: boolean }) | null>(null)
+  const [state, setState] = useState<Editor | null>(null)
   const present = enabled ? state : null
   const latest = useRef(present)
   latest.current = present
-  /** 每个元素只接管自己的过渡，拖动外框时不打断正文的淡入。 */
+  /** 只取消本组件发起的过渡，保留附件等元素自己的动画。 */
   const running = useRef(new Map<Element, Animation>())
 
   const play = (element: Element, keyframes: Keyframe[], options: KeyframeAnimationOptions) => {
@@ -59,13 +52,13 @@ export const useComposerIsland = (enabled: boolean) => {
     running.current.clear()
   }
 
-  const open = useCallback((panel: MessageComposer) => {
+  const open = useCallback((message: UserMessage) => {
     const composer = composerRef.current
     if (!composer || composer.inert) {
       return
     }
     setState((current) => ({
-      panel,
+      message,
       restHeight: current?.restHeight ?? composer.getBoundingClientRect().height,
       exiting: false,
     }))
@@ -84,7 +77,7 @@ export const useComposerIsland = (enabled: boolean) => {
     composer.dataset.island = ''
     cancelRunning()
     const height = composer.getBoundingClientRect().height
-    const timing = motion(height - current.restHeight)
+    const timing = motion(height - current.restHeight, 'open')
     if (timing.duration) {
       play(composer, [{ height: `${current.restHeight}px` }, { height: `${height}px` }], timing)
       if (maskRef.current) {
@@ -121,7 +114,7 @@ export const useComposerIsland = (enabled: boolean) => {
     }
   }, [enabled])
 
-  const close: CloseMessageComposer = useCallback(() => {
+  const close = useCallback(() => {
     const composer = composerRef.current
     const current = latest.current
     if (!composer || !current || composer.inert) {
@@ -142,17 +135,13 @@ export const useComposerIsland = (enabled: boolean) => {
       return { element, opacity, transform }
     })
     cancelRunning()
-    const timing = motion(from - current.restHeight)
-    const duration = timing.duration * 0.8
+    const { duration, easing } = motion(from - current.restHeight, 'restore')
     if (duration === 0) {
       flushSync(() => setState(null))
       return
     }
     composer.inert = true
-    // 下拉松手直接减速，点击关闭则从静止开始加速。
-    const easing = composer.hasAttribute('data-pulling')
-      ? timing.easing
-      : 'cubic-bezier(0.3, 0, 0.2, 1)'
+    // 先收回大部分高度，剩余行程缓慢贴合草稿，底栏始终贴底。
     const options = { duration, easing, fill: 'forwards' } as const
     const shrink = play(
       composer,
@@ -167,11 +156,11 @@ export const useComposerIsland = (enabled: boolean) => {
         element,
         [
           { opacity, transform },
-          { opacity: 0, transform: 'translateY(4px)' },
+          { opacity: 0, transform: 'translateY(6px)' },
         ],
         {
-          duration: duration * 0.55,
-          easing: 'ease-in',
+          duration: duration * 0.36,
+          easing: 'ease-in-out',
           fill: 'forwards',
         }
       )
@@ -183,16 +172,16 @@ export const useComposerIsland = (enabled: boolean) => {
         }
         flushSync(() => setState((value) => value && { ...value, exiting: true }))
         fades.forEach((animation) => animation.cancel())
-        for (const element of swappedContent(composer, current.panel.kind === 'text')) {
+        for (const element of swappedContent(composer)) {
           play(
             element,
             [
-              { opacity: 0, transform: 'translateY(4px)' },
+              { opacity: 0, transform: 'translateY(6px)' },
               { opacity: 1, transform: 'none' },
             ],
             {
-              duration: duration * 0.4,
-              easing: 'ease-out',
+              duration: duration * 0.6,
+              easing,
             }
           )
         }
@@ -206,121 +195,12 @@ export const useComposerIsland = (enabled: boolean) => {
     )
   }, [])
 
-  const selectingText = present?.panel.kind === 'text' && !present.exiting
-  useLayoutEffect(() => {
-    const composer = composerRef.current
-    const mask = maskRef.current
-    if (!selectingText || !composer || !mask) {
-      return
-    }
-    let start: Touch | null = null
-    let startHeight = 0
-    let startOpacity = 1
-    let distance = 0
-    let lastTime = 0
-    let velocity = 0
-    let inText = false
-    const hasSelection = () => {
-      const selection = window.getSelection()
-      return selection && !selection.isCollapsed && composer.contains(selection.anchorNode)
-    }
-    const resetPull = () => {
-      delete composer.dataset.pulling
-      composer.style.removeProperty('height')
-      mask.style.removeProperty('opacity')
-    }
-    const release = (dismiss: boolean) => {
-      start = null
-      if (!composer.hasAttribute('data-pulling')) {
-        return
-      }
-      if (dismiss || composer.inert) {
-        close()
-        resetPull()
-        return
-      }
-      const height = composer.style.height
-      const opacity = mask.style.opacity
-      resetPull()
-      const timing = motion(distance)
-      if (timing.duration) {
-        // 轻拉回弹时面板与遮罩一起恢复。
-        const target = composer.getBoundingClientRect().height
-        play(composer, [{ height }, { height: `${target}px` }], timing)
-        play(mask, [{ opacity }, { opacity: 1 }], timing)
-      }
-    }
-    const begin = (event: TouchEvent) => {
-      release(false)
-      if (event.touches.length !== 1 || composer.inert || !(event.target instanceof Element)) {
-        return
-      }
-      const body = event.target.closest<HTMLElement>('[data-selectable-message-text]')
-      if (event.target.closest('button') || (body && (body.scrollTop > 0 || hasSelection()))) {
-        return
-      }
-      inText = Boolean(body)
-      start = event.touches[0]
-      distance = 0
-      lastTime = event.timeStamp
-      velocity = 0
-    }
-    const move = (event: TouchEvent) => {
-      if (!start || composer.inert) {
-        return
-      }
-      const touch = event.touches[0]
-      if (!event.cancelable || event.touches.length !== 1 || (inText && hasSelection())) {
-        release(false)
-        return
-      }
-      const dy = touch.clientY - start.clientY
-      if (!composer.hasAttribute('data-pulling')) {
-        const dx = Math.abs(touch.clientX - start.clientX)
-        if (Math.max(Math.abs(dy), dx) < 5) {
-          return
-        }
-        if (dy <= dx) {
-          start = null
-          return
-        }
-        startHeight = composer.getBoundingClientRect().height
-        startOpacity = Number(getComputedStyle(mask).opacity)
-        running.current.get(composer)?.cancel()
-        running.current.get(mask)?.cancel()
-        composer.dataset.pulling = ''
-      }
-      event.preventDefault()
-      velocity = (dy - distance) / Math.max(1, event.timeStamp - lastTime)
-      lastTime = event.timeStamp
-      distance = Math.max(0, dy)
-      const travel = Math.max(0, startHeight - (latest.current?.restHeight ?? 0))
-      composer.style.height = `${startHeight - Math.min(travel, distance)}px`
-      mask.style.opacity = String(startOpacity * Math.max(0, 1 - distance / Math.max(96, travel)))
-    }
-    const end = (event: TouchEvent) => {
-      const flick = event.timeStamp - lastTime < 100 && velocity > 0.55 && distance >= 24
-      release(event.type === 'touchend' && (distance >= 48 || flick))
-    }
-    composer.addEventListener('touchstart', begin, { passive: true })
-    composer.addEventListener('touchmove', move, { passive: false })
-    composer.addEventListener('touchend', end)
-    composer.addEventListener('touchcancel', end)
-    return () => {
-      composer.removeEventListener('touchstart', begin)
-      composer.removeEventListener('touchmove', move)
-      composer.removeEventListener('touchend', end)
-      composer.removeEventListener('touchcancel', end)
-      resetPull()
-    }
-  }, [selectingText, close])
-
   return {
     composerRef,
     slotRef,
     maskRef,
     /** 面板内容淡出后切回普通输入框 */
-    active: present && !present.exiting ? present : null,
+    active: present && !present.exiting ? present.message : null,
     /** 外形与遮罩是否在场，包括收起动画期间 */
     present: isPresent,
     open,

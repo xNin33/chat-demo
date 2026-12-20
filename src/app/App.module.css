@@ -109,6 +109,13 @@
     height: var(--app-viewport-height, 100dvh);
   }
 
+  /* 退出编辑会同时收起键盘，失焦时让输入框平滑回到底边。 */
+  .frame:has([data-island][inert]) {
+    transition:
+      height var(--ds-transition-duration-slow) var(--ds-edit-restore-ease),
+      top var(--ds-transition-duration-slow) var(--ds-edit-restore-ease);
+  }
+
   /* 打开的位移更长，略放慢；关闭沿用较短的时长。 */
   .frame[data-mobile-sider-open="true"] {
     --mobile-sider-progress: 1;

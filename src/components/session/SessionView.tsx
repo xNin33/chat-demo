@@ -1,12 +1,14 @@
 import clsx from 'clsx'
+import { useCallback, useEffect, useState } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
 import type { Session } from '../../services/chat/types.js'
 import { renameSession, useChatStore } from '../../services/chat/store.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
-import { OpenMessageComposer } from '../chatInput/messageComposer.js'
+import { OpenMessageComposer, type MessageComposer } from '../chatInput/messageComposer.js'
 import { MessageList } from '../messages/MessageList.js'
 import { MobileHeader } from './MobileHeader.js'
+import { TextSelectionSheet } from './TextSelectionSheet.js'
 import { useComposerIsland } from './useComposerIsland.js'
 import styles from './SessionView.module.css'
 
@@ -23,7 +25,25 @@ export const SessionView = ({
   const t = useTranslate()
   const isMobile = useIsMobile()
   const importing = useChatStore((state) => state.importingHistory)
-  const island = useComposerIsland(isMobile && !importing)
+  const enabled = isMobile && !importing
+  const island = useComposerIsland(enabled)
+  const [selection, setSelection] = useState<string | null>(null)
+  const openEditor = island.open
+  const openPanel = useCallback(
+    (panel: MessageComposer) => {
+      if (panel.kind === 'text') {
+        setSelection(panel.text)
+      } else {
+        openEditor(panel.message)
+      }
+    },
+    [openEditor]
+  )
+  useEffect(() => {
+    if (!enabled) {
+      setSelection(null)
+    }
+  }, [enabled])
 
   const title = session.title || t('untitledChat')
   return (
@@ -70,7 +90,7 @@ export const SessionView = ({
           onClick={island.close}
         />
       )}
-      <OpenMessageComposer.Provider value={island.open}>
+      <OpenMessageComposer.Provider value={openPanel}>
         <MessageList
           key={session.id}
           session={session}
@@ -81,8 +101,9 @@ export const SessionView = ({
                 <ChatInput
                   sessionId={session.id}
                   composerRef={island.composerRef}
-                  messageComposer={island.active}
-                  onCloseMessageComposer={island.close}
+                  editingMessage={island.active}
+                  selectingText={enabled && selection !== null}
+                  onCloseEdit={island.close}
                 />
               </div>
               <div className={styles.caveat}>{t('contentCaveat')}</div>
@@ -90,6 +111,9 @@ export const SessionView = ({
           }
         />
       </OpenMessageComposer.Provider>
+      {enabled && selection !== null && (
+        <TextSelectionSheet text={selection} onClose={() => setSelection(null)} />
+      )}
     </div>
   )
 }
