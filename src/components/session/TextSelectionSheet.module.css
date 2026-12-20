@@ -1,6 +1,6 @@
 .overlay[open] {
   --sheet-offset: 1;
-  --sheet-motion: calc(1.4 * var(--ds-transition-duration-slow)) cubic-bezier(0.24, 0.82, 0.2, 1);
+  --sheet-motion: calc(1.3 * var(--ds-transition-duration)) var(--ds-message-panel-ease);
   position: fixed;
   inset: 0;
   display: flex;
@@ -43,11 +43,12 @@
 }
 
 .overlay[data-exiting] {
-  /* 用起点斜率 y1 / x1 衔接松手速度，点按关闭时缓慢起步。 */
-  --exit-ms: 375;
-  --sheet-exit-y: clamp(0.06, calc(var(--sheet-speed) * var(--exit-ms) * 0.29), 0.85);
-  --sheet-motion: min(calc(var(--exit-ms) * 1ms), 2 * var(--ds-transition-duration-slow))
-    cubic-bezier(0.29, var(--sheet-exit-y, 0.12), 0.22, 1);
+  /* 下滑时用曲线起点斜率衔接松手速度，点按关闭时立即加速。 */
+  --exit-ms: 220;
+  --exit-x: 0.22;
+  --sheet-exit-y: clamp(0.14, calc(var(--sheet-speed) * var(--exit-ms) * var(--exit-x)), 0.85);
+  --sheet-motion: min(calc(var(--exit-ms) * 1ms), var(--ds-transition-duration-slow))
+    cubic-bezier(var(--exit-x), var(--sheet-exit-y, 0.42), 0.2, 1);
 }
 
 .overlay[data-pulling] {
@@ -88,8 +89,8 @@
   border-radius: 2px;
   background-color: var(--dsw-alias-border-l2);
   transition:
-    scale var(--ds-transition-duration) var(--ds-ease-in-out),
-    background-color var(--ds-transition-duration) var(--ds-ease-in-out);
+    scale min(120ms, var(--ds-transition-duration)) var(--ds-message-panel-ease),
+    background-color min(120ms, var(--ds-transition-duration)) var(--ds-message-panel-ease);
 }
 
 .overlay[data-pulling] .grabber {

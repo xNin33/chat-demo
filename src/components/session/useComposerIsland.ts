@@ -7,16 +7,14 @@ type Editor = { message: UserMessage; restHeight: number; exiting: boolean }
 /** 短消息收起也给草稿留足淡入时间，减少动态效果时沿用主题的 0ms。 */
 const motion = (distance: number, phase: 'open' | 'restore') => {
   const style = getComputedStyle(document.body)
-  const raw = style.getPropertyValue('--ds-transition-duration-slow').trim()
+  const raw = style.getPropertyValue('--ds-transition-duration').trim()
   const value = parseFloat(raw)
   const ms = raw.endsWith('ms') ? value : value * 1000
-  const duration = Number.isFinite(ms) ? ms : 300
+  const duration = Number.isFinite(ms) ? ms : 200
   const travel = Math.min(1, Math.abs(distance) / 500)
-  const restoring = phase === 'restore'
-  const curve = restoring ? '--ds-edit-restore-ease' : '--ds-sheet-ease'
   return {
-    duration: duration * (restoring ? 1.15 + 0.25 * travel : 0.9 + 0.3 * travel),
-    easing: style.getPropertyValue(curve).trim() || 'ease-out',
+    duration: duration * ((phase === 'restore' ? 1.1 : 0.9) + 0.25 * travel),
+    easing: style.getPropertyValue('--ds-message-panel-ease').trim() || 'ease-out',
   }
 }
 
@@ -88,14 +86,12 @@ export const useComposerIsland = (enabled: boolean) => {
         play(
           element,
           [
-            { opacity: 0, transform: `translateY(${header ? 0 : 8}px)` },
+            { opacity: 0, transform: `translateY(${header ? 0 : 4}px)` },
             { opacity: 1, transform: 'none' },
           ],
           {
             duration: timing.duration * 0.7,
-            delay: header ? 0 : timing.duration * 0.1,
-            easing: 'ease-out',
-            fill: 'backwards',
+            easing: timing.easing,
           }
         )
       }
@@ -156,11 +152,11 @@ export const useComposerIsland = (enabled: boolean) => {
         element,
         [
           { opacity, transform },
-          { opacity: 0, transform: 'translateY(6px)' },
+          { opacity: 0, transform: 'translateY(4px)' },
         ],
         {
-          duration: duration * 0.36,
-          easing: 'ease-in-out',
+          duration: duration * 0.32,
+          easing: 'ease-out',
           fill: 'forwards',
         }
       )
@@ -176,7 +172,7 @@ export const useComposerIsland = (enabled: boolean) => {
           play(
             element,
             [
-              { opacity: 0, transform: 'translateY(6px)' },
+              { opacity: 0, transform: 'translateY(4px)' },
               { opacity: 1, transform: 'none' },
             ],
             {
