@@ -12,6 +12,7 @@ import {
   describeUploadError,
   uploadAttachment,
   useUploads,
+  validateFiles,
 } from '../attachments.js'
 import { getChatConnection, useSettings } from '../settings.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
@@ -117,23 +118,28 @@ const sessionAccess = new Map<string, number>()
 const unsavedSessions = new Set<string>()
 /** 保存失败时保留原件，重试成功后才释放。 */
 const pendingFiles = new Map<string, db.StoredFile[]>()
-const keepDraftFiles = (sessionId: string, files: (FileAttachment & { blob: Blob })[]) => {
-  if (files.length > 0) {
-    pendingFiles.set(sessionId, [
-      ...(pendingFiles.get(sessionId) ?? []),
-      ...files.map(({ id, blob }) => ({ id, blob })),
-    ])
+type CroppedPhoto = { originalId: string; file: FileAttachment & { blob: Blob } }
+
+// 保留附件顺序，只写入新原件。裁剪副本使用独立 ID，旧分支仍引用原图。
+const keepDraftFiles = (
+  sessionId: string,
+  files: (FileAttachment & { blob?: Blob })[],
+  crop?: CroppedPhoto
+) => {
+  const added: db.StoredFile[] = []
+  const attachments = files.map((original) => {
+    const file = original.id === crop?.originalId ? crop.file : original
+    if (!file.blob) {
+      return file
+    }
+    const { blob, ...metadata } = file
+    added.push({ id: file.id, blob })
+    return { ...metadata, imageSizeChecked: file.isImage }
+  })
+  if (added.length) {
+    pendingFiles.set(sessionId, [...(pendingFiles.get(sessionId) ?? []), ...added])
   }
-  return files.map(({ id, serverId, name, size, isImage, mimeType, fileScope }) => ({
-    id,
-    serverId,
-    fileScope,
-    name,
-    size,
-    isImage,
-    mimeType,
-    imageSizeChecked: isImage,
-  }))
+  return attachments
 }
 const deletingSessions = new Set<string>()
 const historyEdits = new Set<Promise<boolean>>()
@@ -393,23 +399,28 @@ const ensureSessionLoaded = (id: string): Promise<void> => {
   return load.promise
 }
 
-/** 等所有回复的收尾（落盘）完成 */
-const waitForIdle = (sessionId?: string) =>
+/** 等待指定会话或全部回复落盘，允许取消等待。 */
+const waitForIdle = (sessionId?: string, signal?: AbortSignal) =>
   new Promise<void>((resolve) => {
     const isIdle = (state: ChatState) =>
       sessionId === undefined
         ? Object.keys(state.streaming).length === 0
         : !Object.hasOwn(state.streaming, sessionId)
-    if (isIdle(get())) {
+    if (signal?.aborted || isIdle(get())) {
       resolve()
       return
     }
+    const finish = () => {
+      unsubscribe()
+      signal?.removeEventListener('abort', finish)
+      resolve()
+    }
     const unsubscribe = useChatStore.subscribe((state) => {
       if (isIdle(state)) {
-        unsubscribe()
-        resolve()
+        finish()
       }
     })
+    signal?.addEventListener('abort', finish, { once: true })
   })
 
 /**
@@ -608,7 +619,7 @@ export const stopReply = (sessionId: string) => getStreamController(sessionId)?.
  * 提交指定会话的最新草稿；null 表示新建会话。
  * 同步接收成功才清空草稿，附件原件由会话接管；保存失败仍通过保存入口重试。
  */
-export const sendMessage = (targetSessionId: string | null) => {
+export const sendMessage = (targetSessionId: string | null, crop?: CroppedPhoto) => {
   const connection = getChatConnection()
   if (!connection || get().importingHistory || !get().ready) {
     return false
@@ -652,7 +663,7 @@ export const sendMessage = (targetSessionId: string | null) => {
     id: createId(),
     role: 'user',
     content: text,
-    files: keepDraftFiles(sessionId, files),
+    files: keepDraftFiles(sessionId, files, crop),
     createdAt: now,
   }
   const reply = createReply(connection)
@@ -693,13 +704,13 @@ export const regenerateReply = (sessionId: string, messageId?: string) => {
   void streamReply(sessionId, reply, { history, question }, connection)
 }
 
+export type MessageEdit = { id: string; text: string; removed: ReadonlySet<string>; key: symbol }
+
 /** 编辑提问后新增同父版本；旧问题及其附件仍保留在原分支。 */
 export const editMessage = (
   sessionId: string,
-  messageId: string,
-  content: string,
-  removedIds: ReadonlySet<string>,
-  attachmentDraft: symbol
+  edit: MessageEdit,
+  crop?: CroppedPhoto
 ): boolean => {
   const connection = getChatConnection()
   if (!connection || get().importingHistory || deletingSessions.has(sessionId)) {
@@ -710,14 +721,14 @@ export const editMessage = (
     return false
   }
   const path = getVisibleMessages(session)
-  const index = path.findIndex((message) => message.id === messageId)
+  const index = path.findIndex((message) => message.id === edit.id)
   const previous = path[index]
   if (previous?.role !== 'user') {
     return false
   }
-  const retained = previous.files.filter((file) => !removedIds.has(file.id))
+  const retained = previous.files.filter((file) => !edit.removed.has(file.id))
   const prepared = prepareDraftMessage(
-    { ...getDraft(attachmentDraft), text: content },
+    { ...getDraft(edit.key), text: edit.text },
     useUploads.getState().tasks,
     retained.length
   )
@@ -728,7 +739,7 @@ export const editMessage = (
     id: createId(),
     role: 'user',
     content: prepared.text,
-    files: [...retained, ...keepDraftFiles(sessionId, prepared.files)],
+    files: keepDraftFiles(sessionId, [...retained, ...prepared.files], crop),
     createdAt: Date.now(),
   }
   const reply = createReply(connection)
@@ -737,9 +748,82 @@ export const editMessage = (
     updatedAt: Date.now(),
   }))
   persist(sessionId)
-  clearSentDraft(attachmentDraft)
+  clearSentDraft(edit.key)
   void streamReply(sessionId, reply, { history: path.slice(0, index), question }, connection)
   return true
+}
+
+export type CropRequest = { originalId: string; file: File; signal: AbortSignal }
+export type SendCrop = (request: CropRequest) => Promise<boolean>
+
+/** 上传和等待上一轮回复期间不动原草稿。关闭预览、切换会话或替换历史都会取消提交。 */
+export const sendCroppedPhoto = async (
+  sessionId: string | null,
+  { originalId, file, signal }: CropRequest,
+  edit?: MessageEdit
+) => {
+  const connection = getChatConnection()
+  const key = edit?.key ?? sessionId
+  const draft = getDraft(key)
+  const epoch = historyEpoch
+  const inDraft = draft.attachments.some((item) => item.id === originalId)
+  const available = () =>
+    !signal.aborted &&
+    epoch === historyEpoch &&
+    get().activeId === sessionId &&
+    !get().importingHistory &&
+    getDraft(key) === draft &&
+    (sessionId === null || !deletingSessions.has(sessionId))
+  if (!connection || !available() || validateFiles([file], 0)) {
+    return false
+  }
+  if (!inDraft) {
+    if (!edit || sessionId === null || edit.removed.has(originalId)) {
+      return false
+    }
+    const message = getSession(sessionId)?.messages.find((m) => m.id === edit.id)
+    if (message?.role !== 'user' || !message.files.some((item) => item.id === originalId)) {
+      return false
+    }
+  }
+  const id = createId()
+  let sent = false
+  const cancel = () => cancelUpload(id)
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const serverId = await uploadAttachment(connection, id, file, file.name, true)
+    if (sessionId && available() && getStreamController(sessionId)) {
+      await waitForIdle(sessionId, signal)
+    }
+    if (!serverId || !available() || getChatConnection()?.fileScope !== connection.fileScope) {
+      return false
+    }
+    const crop = {
+      originalId,
+      file: {
+        id,
+        serverId,
+        fileScope: connection.fileScope,
+        blob: file,
+        name: file.name,
+        size: file.size,
+        mimeType: file.type,
+        isImage: true,
+      },
+    }
+    sent = edit
+      ? sessionId !== null && editMessage(sessionId, edit, crop)
+      : sendMessage(sessionId, crop)
+    if (sent && inDraft) {
+      cancelUpload(originalId)
+    }
+    return sent
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    if (!sent) {
+      cancelUpload(id)
+    }
+  }
 }
 
 export const selectMessageVersion = (sessionId: string, messageId: string) => {

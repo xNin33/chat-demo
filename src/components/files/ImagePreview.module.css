@@ -18,7 +18,7 @@
 }
 
 .preview::backdrop {
-  background: rgb(0 0 0 / 92%);
+  background: #000;
   animation: preview-in var(--ds-transition-duration) ease-out;
 }
 
@@ -65,27 +65,43 @@
   object-fit: contain;
 }
 
-.close {
+.close,
+.edit {
   position: absolute;
-  top: max(16px, env(safe-area-inset-top));
   right: max(16px, env(safe-area-inset-right));
   display: grid;
   place-items: center;
-  width: 38px;
-  height: 38px;
+  width: 46px;
+  height: 46px;
   padding: 0;
-  border: 1px solid rgb(255 255 255 / 35%);
+  border: 1px solid rgb(255 255 255 / 24%);
   border-radius: 50%;
-  background: #242424;
+  background: rgb(32 32 32 / 80%);
   color: white;
   cursor: pointer;
+  transition: scale min(120ms, var(--ds-transition-duration)) var(--ds-message-panel-ease);
 }
 
-.close:hover {
+.close {
+  top: max(16px, env(safe-area-inset-top));
+}
+
+.edit {
+  bottom: max(24px, env(safe-area-inset-bottom));
+}
+
+.close:active,
+.edit:active {
+  scale: 0.92;
+}
+
+.close:hover,
+.edit:hover {
   background: #404040;
 }
 
 .close:focus-visible,
+.edit:focus-visible,
 .photo:focus-visible {
   outline: 2px solid white;
   outline-offset: 2px;

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
   ACCEPT,
@@ -6,28 +6,15 @@ import {
   MAX_COUNT,
   MAX_SIZE_MB,
   MAX_USER_DATA_SIZE_MB,
-  useUploads,
 } from '../../services/attachments.js'
-import {
-  addDraftFiles,
-  clearDraft,
-  EMPTY_DRAFT,
-  prepareDraftMessage,
-  removeDraftAttachment,
-  retryDraftAttachment,
-  useDrafts,
-} from '../../services/chat/drafts.js'
-import { editMessage, useChatStore } from '../../services/chat/store.js'
 import type { UserMessage } from '../../services/chat/types.js'
-import { stopReadAloud } from '../../services/speech/readAloud.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
 import { IconCloseFill14, IconPaperclipOutline16 } from '../base/icons.js'
-import { showToast } from '../base/toastState.js'
 import { DraftAttachments } from '../chatInput/DraftAttachments.js'
 import { hasDraggedFiles } from '../chatInput/DragMask.js'
-import { ensureApiKey } from '../settings/settingsDialogState.js'
 import { MessageFile } from './MessageFile.js'
+import { useMessageEdit } from './useMessageEdit.js'
 import styles from './UserMessage.module.css'
 
 export const UserMessageEditor = ({
@@ -39,28 +26,15 @@ export const UserMessageEditor = ({
   sessionId: string
   message: UserMessage
   busy: boolean
-  /** 传入 submit 时先提交，成功后再收起 */
-  onClose: (submit?: () => boolean) => void
+  onClose: () => void
 }) => {
   const t = useTranslate()
-  const [draft, setDraft] = useState(message.content)
-  const [attachmentDraft] = useState(() => Symbol())
-  const [removedIds, setRemovedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const edit = useMessageEdit(sessionId, message, busy, onClose)
+  const { text: draft, disabled, files, addFiles } = edit
   const [dragging, setDragging] = useState(false)
   const dragDepth = useRef(0)
   const pickerRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const attachments = useDrafts(
-    (state) => state.drafts.get(attachmentDraft)?.attachments ?? EMPTY_DRAFT.attachments
-  )
-  const importing = useChatStore((state) => state.importingHistory)
-  const disabled = busy || importing
-  const files = message.files.filter((file) => !removedIds.has(file.id))
-  const ready = useUploads(
-    (state) => prepareDraftMessage({ text: draft, attachments }, state.tasks, files.length) !== null
-  )
-
-  useEffect(() => () => clearDraft(attachmentDraft), [attachmentDraft])
 
   useLayoutEffect(() => {
     const textarea = textareaRef.current
@@ -79,28 +53,6 @@ export const UserMessageEditor = ({
       textarea.scrollTop = textarea.scrollHeight
     }
   }, [])
-
-  const addFiles = (selected: File[]) => {
-    if (selected.length && !disabled && ensureApiKey()) {
-      const error = addDraftFiles(attachmentDraft, selected, files.length)
-      if (error) {
-        showToast(error)
-      }
-    }
-  }
-
-  const send = () => {
-    if (disabled || !ready || !ensureApiKey()) {
-      return
-    }
-    onClose(() => {
-      if (!editMessage(sessionId, message.id, draft, removedIds, attachmentDraft)) {
-        return false
-      }
-      stopReadAloud()
-      return true
-    })
-  }
 
   return (
     <div
@@ -134,12 +86,13 @@ export const UserMessageEditor = ({
       }}
     >
       <DraftAttachments
-        items={attachments}
+        items={edit.attachments}
+        onCrop={edit.crop}
         retained={
           files.length
             ? files.map((file) => (
                 <div key={file.id} className={styles.retainedFile}>
-                  <MessageFile file={file} onRetry={null} />
+                  <MessageFile file={file} onRetry={null} onCrop={edit.crop} />
                   <button
                     type="button"
                     className={styles.removeAttachment}
@@ -147,7 +100,7 @@ export const UserMessageEditor = ({
                       name: file.name,
                     })}
                     disabled={disabled}
-                    onClick={() => setRemovedIds((current) => new Set([...current, file.id]))}
+                    onClick={() => edit.removeFile(file.id)}
                   >
                     <IconCloseFill14 />
                   </button>
@@ -155,12 +108,8 @@ export const UserMessageEditor = ({
               ))
             : null
         }
-        onRemove={(id) => removeDraftAttachment(attachmentDraft, id)}
-        onRetry={(id) => {
-          if (!disabled && ensureApiKey()) {
-            retryDraftAttachment(attachmentDraft, id)
-          }
-        }}
+        onRemove={edit.removeAttachment}
+        onRetry={edit.retryAttachment}
       />
       <textarea
         ref={textareaRef}
@@ -169,7 +118,7 @@ export const UserMessageEditor = ({
         rows={1}
         value={draft}
         disabled={disabled}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => edit.setText(event.target.value)}
         onPaste={(event) => {
           const pasted = Array.from(event.clipboardData.files)
           if (pasted.length) {
@@ -185,7 +134,7 @@ export const UserMessageEditor = ({
             onClose()
           } else if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey) {
             event.preventDefault()
-            send()
+            edit.submit()
           }
         }}
       />
@@ -208,10 +157,10 @@ export const UserMessageEditor = ({
           disabled={disabled}
           onClick={() => pickerRef.current?.click()}
         />
-        <Button size="s" variant="outlined" onClick={() => onClose()}>
+        <Button size="s" variant="outlined" onClick={onClose}>
           {t('cancel')}
         </Button>
-        <Button size="s" disabled={disabled || !ready} onClick={send}>
+        <Button size="s" disabled={!edit.ready} onClick={edit.submit}>
           {t('send')}
         </Button>
       </div>

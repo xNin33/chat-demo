@@ -2,6 +2,7 @@ import clsx from 'clsx'
 import { useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { isPreviewImage, useUploads } from '../../services/attachments.js'
+import type { SendCrop } from '../../services/chat/store.js'
 import type { FileAttachment } from '../../services/chat/types.js'
 import { IconPhotoErrorFill20, IconRefreshOutline16 } from '../base/icons.js'
 import { Tooltip } from '../base/Tooltip.js'
@@ -30,9 +31,11 @@ const useUploadState = (file: FileAttachment) =>
  */
 export const MessageFile = ({
   file,
+  onCrop,
   onRetry,
 }: {
   file: FileAttachment
+  onCrop: SendCrop
   /** 本条消息补传失败且可重试时提供 */
   onRetry: (() => void) | null
 }) => {
@@ -130,7 +133,13 @@ export const MessageFile = ({
           {preview}
         </button>
         {previewOpen && (
-          <ImagePreview src={url} name={file.name} onClose={() => setPreviewOpen(false)} />
+          <ImagePreview
+            id={file.id}
+            src={url}
+            name={file.name}
+            onCrop={onCrop}
+            onClose={() => setPreviewOpen(false)}
+          />
         )}
       </>
     ) : (

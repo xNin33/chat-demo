@@ -9,13 +9,24 @@ import {
   retryDraftAttachment,
   useDrafts,
 } from '../../services/chat/drafts.js'
-import { editMessage, useChatStore } from '../../services/chat/store.js'
+import {
+  editMessage,
+  sendCroppedPhoto,
+  useChatStore,
+  type CropRequest,
+  type MessageEdit,
+} from '../../services/chat/store.js'
 import type { UserMessage } from '../../services/chat/types.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import { showToast } from '../base/toastState.js'
 import { ensureApiKey } from '../settings/settingsDialogState.js'
 
-type EditState = { id: string; text: string; removed: ReadonlySet<string>; key: symbol }
+export const createMessageEdit = (message: UserMessage): MessageEdit => ({
+  id: message.id,
+  text: message.content,
+  removed: new Set(),
+  key: Symbol(),
+})
 
 /**
  * 编辑提问的草稿：文字、保留的原附件与新附件。message 为 null 时不在编辑。
@@ -24,14 +35,13 @@ type EditState = { id: string; text: string; removed: ReadonlySet<string>; key: 
 export const useMessageEdit = (
   sessionId: string | null,
   message: UserMessage | null,
-  busy: boolean
+  busy: boolean,
+  onClose?: () => void
 ) => {
-  const [state, setState] = useState<EditState | null>(null)
+  const [state, setState] = useState<MessageEdit | null>(null)
   let edit = state
   if ((message?.id ?? null) !== (state?.id ?? null)) {
-    edit = message
-      ? { id: message.id, text: message.content, removed: new Set(), key: Symbol() }
-      : null
+    edit = message ? createMessageEdit(message) : null
     setState(edit)
   }
   const key = edit?.key
@@ -86,16 +96,24 @@ export const useMessageEdit = (
         retryDraftAttachment(key, id)
       }
     },
-    /** 提交成功返回 true，调用方随后收起编辑 */
+    crop: async (request: CropRequest) => {
+      if (!edit || sessionId === null || disabled || !ready) {
+        return false
+      }
+      const sent = await sendCroppedPhoto(sessionId, request, edit)
+      if (sent) {
+        onClose?.()
+      }
+      return sent
+    },
     submit: () => {
       if (!edit || !message || sessionId === null || disabled || !ready || !ensureApiKey()) {
-        return false
+        return
       }
-      if (!editMessage(sessionId, message.id, edit.text, edit.removed, edit.key)) {
-        return false
+      if (editMessage(sessionId, edit)) {
+        stopReadAloud()
+        onClose?.()
       }
-      stopReadAloud()
-      return true
     },
   }
 }

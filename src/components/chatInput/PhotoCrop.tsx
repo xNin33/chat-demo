@@ -9,18 +9,34 @@ const full: Crop = { left: 0, top: 0, right: 1, bottom: 1 }
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 const corners = ['nw', 'ne', 'sw', 'se'] as const
 
-export const PhotoCrop = ({
-  file,
-  onClose,
-  onConfirm,
-}: {
-  file: File
-  onClose: () => void
-  onConfirm: (file: File) => void
-}) => {
+// 从框外也可抓住边缘；小选区保留中间区域用于平移。
+const hitAxis = (point: number, low: number, high: number, before: string, after: string) => {
+  const inset = Math.min(24, (high - low) / 4)
+  if (point < low - 24 || point > high + 24) {
+    return null
+  }
+  if (point <= low + inset) {
+    return before
+  }
+  return point >= high - inset ? after : ''
+}
+
+type PhotoCropProps = { onClose: () => void } & (
+  | { file: File; onConfirm: (file: File) => void }
+  | { src: string; name: string; onSend: (file: File, signal: AbortSignal) => Promise<boolean> }
+)
+
+export const PhotoCrop = (props: PhotoCropProps) => {
   const t = useTranslate()
+  const send = 'onSend' in props
+  const file = send ? undefined : props.file
+  const name = send ? props.name : props.file.name
   const dialog = useRef<HTMLDialogElement>(null)
+  const sending = useRef<AbortController>()
   const stage = useRef<HTMLDivElement>(null)
+  const frame = useRef<HTMLDivElement>(null)
+  const previousFrame = useRef<DOMRect>()
+  const rotation = useRef<Animation>()
   const picture = useRef<HTMLImageElement>(null)
   const drag = useRef<{
     bounds: DOMRect
@@ -30,13 +46,14 @@ export const PhotoCrop = ({
     handle: string
     id: number
   }>()
-  const [url, setUrl] = useState('')
+  const [objectUrl, setObjectUrl] = useState('')
+  const url = send ? props.src : objectUrl
   const [viewport, setViewport] = useState({ width: 0, height: 0 })
   const [image, setImage] = useState({ width: 0, height: 0 })
   const [turns, setTurns] = useState(0)
   const [crop, setCrop] = useState(full)
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [error, setError] = useState<'cropPhotoFailed' | 'cropSendFailed'>()
   const sideways = turns % 2 !== 0
   const width = sideways ? image.height : image.width
   const height = sideways ? image.width : image.height
@@ -48,20 +65,58 @@ export const PhotoCrop = ({
     if (!element) {
       return
     }
-    const measure = () => setViewport({ width: element.clientWidth, height: element.clientHeight })
-    const observer = new ResizeObserver(measure)
-    measure()
+    const observer = new ResizeObserver(([entry]) => {
+      drag.current = undefined
+      const { width, height } = entry.contentRect
+      setViewport({ width, height })
+    })
     observer.observe(element)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      sending.current?.abort()
+    }
   }, [])
   useEffect(() => {
-    const objectUrl = URL.createObjectURL(file)
-    setUrl(objectUrl)
-    return () => URL.revokeObjectURL(objectUrl)
+    if (!file) {
+      return
+    }
+    const src = URL.createObjectURL(file)
+    setObjectUrl(src)
+    return () => URL.revokeObjectURL(src)
   }, [file])
+
+  // 用旋转前的位置和尺寸作为起点，让照片、遮罩和裁剪框一起顺时针转动。
+  useLayoutEffect(() => {
+    const before = previousFrame.current
+    previousFrame.current = undefined
+    const element = frame.current
+    if (!before || !element || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return
+    }
+    const after = element.getBoundingClientRect()
+    if (!after.width || !before.height) {
+      return
+    }
+    const offset = before.top + before.height / 2 - (after.top + after.height / 2)
+    const ratio = before.height / after.width
+    const animation = element.animate(
+      [
+        { transform: `translateY(${offset}px) rotate(-90deg) scale(${ratio})` },
+        { transform: 'translateY(0) rotate(0deg) scale(1)' },
+      ],
+      {
+        duration: 260,
+        easing: getComputedStyle(element).getPropertyValue('--ds-message-panel-ease').trim(),
+      }
+    )
+    rotation.current = animation
+    return () => animation.cancel()
+  }, [turns])
 
   const rotate = () => {
     drag.current = undefined
+    rotation.current?.finish()
+    previousFrame.current = frame.current?.getBoundingClientRect()
     setTurns((count) => (count + 1) % 4)
     setCrop(({ left, top, right, bottom }) => ({
       left: 1 - bottom,
@@ -71,17 +126,35 @@ export const PhotoCrop = ({
     }))
   }
   const start = (event: PointerEvent<HTMLDivElement>) => {
-    if (busy || event.button !== 0 || !event.isPrimary) {
+    if (busy || !scale || !frame.current || event.button !== 0 || !event.isPrimary) {
       return
     }
-    const handle = (event.target as HTMLElement).dataset.corner ?? 'move'
-    const bounds = event.currentTarget.getBoundingClientRect()
+    rotation.current?.finish()
+    const bounds = frame.current.getBoundingClientRect()
+    const x = hitAxis(
+      event.clientX - bounds.left,
+      crop.left * bounds.width,
+      crop.right * bounds.width,
+      'w',
+      'e'
+    )
+    const y = hitAxis(
+      event.clientY - bounds.top,
+      crop.top * bounds.height,
+      crop.bottom * bounds.height,
+      'n',
+      's'
+    )
+    if (x === null || y === null) {
+      return
+    }
+    event.preventDefault()
     drag.current = {
       bounds,
       start: crop,
       x: event.clientX,
       y: event.clientY,
-      handle,
+      handle: y + x || 'move',
       id: event.pointerId,
     }
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -100,8 +173,8 @@ export const PhotoCrop = ({
       setCrop({ left: left + x, right: right + x, top: top + y, bottom: bottom + y })
       return
     }
-    const minX = Math.min(0.25, 26 / current.bounds.width)
-    const minY = Math.min(0.25, 26 / current.bounds.height)
+    const minX = Math.min(right - left, 0.25, 44 / current.bounds.width)
+    const minY = Math.min(bottom - top, 0.25, 44 / current.bounds.height)
     setCrop({
       left: current.handle.includes('w') ? clamp(left + dx, 0, right - minX) : left,
       right: current.handle.includes('e') ? clamp(right + dx, left + minX, 1) : right,
@@ -109,13 +182,11 @@ export const PhotoCrop = ({
       bottom: current.handle.includes('s') ? clamp(bottom + dy, top + minY, 1) : bottom,
     })
   }
-  const confirm = async () => {
-    const source = picture.current
-    if (busy || !source || !width || !height) {
-      return
-    }
-    setBusy(true)
-    setFailed(false)
+  const close = () => {
+    sending.current?.abort()
+    closeAnimatedDialog(dialog.current)
+  }
+  const renderCrop = async (source: HTMLImageElement) => {
     const canvas = document.createElement('canvas')
     try {
       const left = Math.floor(crop.left * width)
@@ -126,6 +197,8 @@ export const PhotoCrop = ({
       if (!context) {
         throw new Error('Canvas unavailable')
       }
+      context.fillStyle = '#fff'
+      context.fillRect(0, 0, canvas.width, canvas.height)
       context.translate(width / 2 - left, height / 2 - top)
       context.rotate((turns * Math.PI) / 2)
       context.drawImage(source, -image.width / 2, -image.height / 2)
@@ -135,19 +208,40 @@ export const PhotoCrop = ({
       if (!blob) {
         throw new Error('Image conversion failed')
       }
-      if (dialog.current?.open) {
-        closeAnimatedDialog(dialog.current, () =>
-          onConfirm(
-            new File([blob], `${file.name.replace(/\.[^.]+$/, '') || 'photo'}.jpg`, {
-              type: 'image/jpeg',
-            })
-          )
-        )
-      }
-    } catch {
-      setFailed(true)
+      return new File([blob], `${name.replace(/\.[^.]+$/, '') || 'photo'}.jpg`, {
+        type: 'image/jpeg',
+      })
     } finally {
       canvas.width = canvas.height = 0
+    }
+  }
+  const confirm = async () => {
+    const source = picture.current
+    if (busy || !source || !width || !height || dialog.current?.hasAttribute('data-exiting')) {
+      return
+    }
+    const controller = new AbortController()
+    sending.current = controller
+    setBusy(true)
+    setError(undefined)
+    try {
+      const cropped = await renderCrop(source)
+      if (controller.signal.aborted || !dialog.current?.open) {
+        return
+      }
+      if (!send) {
+        closeAnimatedDialog(dialog.current, () => props.onConfirm(cropped))
+        return
+      }
+      // 发送失败时保留选区，允许直接重试。关闭时同步取消排队中的发送。
+      const sent = await props.onSend(cropped, controller.signal).catch(() => false)
+      if (!sent && !controller.signal.aborted) {
+        setError('cropSendFailed')
+      }
+    } catch {
+      setError('cropPhotoFailed')
+    } finally {
+      sending.current = undefined
       setBusy(false)
     }
   }
@@ -157,42 +251,41 @@ export const PhotoCrop = ({
       ref={dialog}
       className="photo-crop"
       aria-label={t('cropPhoto')}
-      onClose={onClose}
+      onClose={props.onClose}
       onCancel={(event) => {
         event.preventDefault()
-        if (!busy) {
-          closeAnimatedDialog(event.currentTarget)
-        }
+        close()
       }}
     >
       <header>
-        <button
-          type="button"
-          disabled={busy}
-          aria-label={t('close')}
-          onClick={() => closeAnimatedDialog(dialog.current)}
-        >
+        <button type="button" aria-label={t('close')} onClick={close}>
           <IconCloseOutline16 />
         </button>
         <button type="button" disabled={busy || !width} onClick={rotate}>
           <IconRotatePhoto20 /> {t('rotatePhoto')}
         </button>
       </header>
-      <div ref={stage} className="photo-crop-stage">
+      <div
+        ref={stage}
+        className="photo-crop-stage"
+        onPointerDown={start}
+        onPointerMove={move}
+        onLostPointerCapture={(event) => {
+          if (drag.current?.id === event.pointerId) {
+            drag.current = undefined
+          }
+        }}
+      >
         <div
+          ref={frame}
           className="photo-crop-frame"
           style={{ width: width * scale, height: height * scale }}
-          onPointerDown={start}
-          onPointerMove={move}
-          onLostPointerCapture={() => {
-            drag.current = undefined
-          }}
         >
           {url && (
             <img
               ref={picture}
               src={url}
-              alt={file.name}
+              alt={name}
               draggable={false}
               onLoad={(event) =>
                 setImage({
@@ -200,7 +293,7 @@ export const PhotoCrop = ({
                   height: event.currentTarget.naturalHeight,
                 })
               }
-              onError={() => setFailed(true)}
+              onError={() => setError('cropPhotoFailed')}
               style={{
                 width: image.width * scale,
                 height: image.height * scale,
@@ -218,6 +311,7 @@ export const PhotoCrop = ({
                 bottom: `${(1 - crop.bottom) * 100}%`,
               }}
             >
+              <span className="photo-crop-edges" />
               {corners.map((corner) => (
                 <span key={corner} data-corner={corner} />
               ))}
@@ -225,20 +319,26 @@ export const PhotoCrop = ({
           )}
         </div>
       </div>
-      {failed && (
+      {error && (
         <div className="photo-crop-error" role="alert">
-          {t('cropPhotoFailed')}
+          {t(error)}
+        </div>
+      )}
+      {send && busy && (
+        <div className="photo-crop-status" role="status">
+          {t('cropSending')}
         </div>
       )}
       <footer>
         <button
           type="button"
           className="photo-crop-confirm"
-          aria-label={t('confirm')}
+          data-send={send || undefined}
+          aria-label={t(send ? 'cropAndSend' : 'confirm')}
           disabled={busy || !width}
           onClick={() => void confirm()}
         >
-          <IconCheckOutline16 />
+          {send ? t('cropAndSend') : <IconCheckOutline16 />}
         </button>
       </footer>
     </dialog>

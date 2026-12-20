@@ -1,7 +1,11 @@
 import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { useTranslate } from '../../i18n/index.js'
+import type { SendCrop } from '../../services/chat/store.js'
+import { stopReadAloud } from '../../services/speech/readAloud.js'
 import { IconCloseOutline16 } from '../base/icons.js'
 import { closeAnimatedDialog } from '../base/playExit.js'
+import { PhotoCrop } from '../chatInput/PhotoCrop.js'
+import { ensureApiKey } from '../settings/settingsDialogState.js'
 import styles from './ImagePreview.module.css'
 
 const FIT = { scale: 1, x: 0, y: 0 }
@@ -35,13 +39,17 @@ const zoomAt = (
 }
 
 export const ImagePreview = ({
+  id,
   src,
   name,
+  onCrop,
   onClose,
   onStep,
 }: {
+  id: string
   src: string | undefined
   name: string
+  onCrop?: SendCrop
   onClose: () => void
   onStep?: (direction: -1 | 1) => void
 }) => {
@@ -50,6 +58,7 @@ export const ImagePreview = ({
   const stage = useRef<HTMLDivElement>(null)
   const photo = useRef<HTMLButtonElement>(null)
   const image = useRef<HTMLImageElement>(null)
+  const [editing, setEditing] = useState(false)
   const [view, setView] = useState(FIT)
   const [dragging, setDragging] = useState(false)
   const gesture = useRef<{
@@ -131,7 +140,7 @@ export const ImagePreview = ({
     setView(zoomAt(view, scale, viewport, imageButton, event.detail ? event : undefined))
   }
 
-  return (
+  const preview = (
     <dialog
       ref={ref}
       className={styles.preview}
@@ -219,6 +228,51 @@ export const ImagePreview = ({
       >
         <IconCloseOutline16 />
       </button>
+      {onCrop && (
+        <button
+          type="button"
+          className={styles.edit}
+          aria-label={t('editImage')}
+          title={t('editImage')}
+          disabled={!src}
+          onClick={() => setEditing(true)}
+        >
+          <svg
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M6 3v15h15M3 6h15v15" />
+          </svg>
+        </button>
+      )}
     </dialog>
+  )
+
+  return (
+    <>
+      {preview}
+      {editing && src && onCrop && (
+        <PhotoCrop
+          src={src}
+          name={name}
+          onClose={() => setEditing(false)}
+          onSend={async (file, signal) => {
+            if (!ensureApiKey() || !(await onCrop({ originalId: id, file, signal }))) {
+              return false
+            }
+            stopReadAloud()
+            onClose()
+            return true
+          }}
+        />
+      )}
+    </>
   )
 }

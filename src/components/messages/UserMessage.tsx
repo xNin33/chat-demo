@@ -3,7 +3,7 @@ import { memo, useContext, useState } from 'react'
 import { useIsMobile, usePressMenu } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
 import { isPreviewImage } from '../../services/attachments.js'
-import { retryUpload, useChatStore } from '../../services/chat/store.js'
+import { retryUpload, sendCroppedPhoto, useChatStore } from '../../services/chat/store.js'
 import type { UserMessage as UserMessageType } from '../../services/chat/types.js'
 import { IconButton } from '../base/IconButton.js'
 import { IconEditOutline16 } from '../base/icons.js'
@@ -20,6 +20,7 @@ import { MessageActionMenu } from './MessageActionMenu.js'
 import { MessageFile } from './MessageFile.js'
 import { MessageFold } from './MessageFold.js'
 import { UserMessageEditor } from './UserMessageEditor.js'
+import { createMessageEdit } from './useMessageEdit.js'
 import styles from './UserMessage.module.css'
 
 export const UserMessage = memo(function UserMessage({
@@ -100,11 +101,7 @@ export const UserMessage = memo(function UserMessage({
             sessionId={sessionId}
             message={message}
             busy={busy}
-            onClose={(submit) => {
-              if (!submit || submit()) {
-                changeEditing(false)
-              }
-            }}
+            onClose={() => changeEditing(false)}
           />
         </>
       ) : (
@@ -122,6 +119,9 @@ export const UserMessage = memo(function UserMessage({
                 <div key={file.id} className={styles.retainedFile}>
                   <MessageFile
                     file={file}
+                    onCrop={(request) =>
+                      sendCroppedPhoto(sessionId, request, createMessageEdit(message))
+                    }
                     onRetry={retryUploadId ? () => retryUpload(sessionId, retryUploadId) : null}
                   />
                 </div>

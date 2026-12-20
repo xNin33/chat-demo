@@ -17,7 +17,13 @@ import {
   IconStopFill16,
 } from '../base/icons.js'
 import { useIsMobile } from '../../app/viewport.js'
-import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
+import {
+  sendCroppedPhoto,
+  sendMessage,
+  stopReply,
+  useChatStore,
+  type SendCrop,
+} from '../../services/chat/store.js'
 import type { UserMessage } from '../../services/chat/types.js'
 import {
   addDraftFiles,
@@ -81,7 +87,7 @@ const Input = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const [attachmentOpen, setAttachmentOpen] = useState(false)
 
-  const edit = useMessageEdit(sessionId, editingMessage, streaming)
+  const edit = useMessageEdit(sessionId, editingMessage, streaming, onCloseEdit)
   const editing = edit.active
 
   // 编辑时同一个文本框改为编辑提问的文字与附件，收起后回到原草稿。
@@ -190,14 +196,26 @@ const Input = ({
     voice.status === 'idle' &&
     (editing ? edit.ready : !streaming && draftReady)
 
+  const cropAndSend: SendCrop = async (request) => {
+    if (voice.status !== 'idle' || selectingText || importingHistory) {
+      return false
+    }
+    if (editing) {
+      return edit.crop(request)
+    }
+    const sent = draftReady && (await sendCroppedPhoto(sessionId, request))
+    if (sent) {
+      setAttachmentOpen(false)
+    }
+    return sent
+  }
+
   const send = () => {
     if (useChatStore.getState().importingHistory || voice.status !== 'idle' || selectingText) {
       return
     }
     if (editing) {
-      if (edit.submit()) {
-        onCloseEdit?.()
-      }
+      edit.submit()
       return
     }
     if (!prepareDraftMessage(getDraft(sessionId), useUploads.getState().tasks)) {
@@ -219,11 +237,12 @@ const Input = ({
   const attachments = editing ? (
     <DraftAttachments
       items={edit.attachments}
+      onCrop={cropAndSend}
       retained={
         edit.files.length
           ? edit.files.map((file) => (
               <div key={file.id} className={messageStyles.retainedFile}>
-                <MessageFile file={file} onRetry={null} />
+                <MessageFile file={file} onRetry={null} onCrop={cropAndSend} />
                 <button
                   type="button"
                   className={messageStyles.removeAttachment}
@@ -243,7 +262,12 @@ const Input = ({
       onRemove={edit.removeAttachment}
     />
   ) : (
-    <DraftAttachments items={draft.attachments} onRetry={retryFile} onRemove={removeFile} />
+    <DraftAttachments
+      items={draft.attachments}
+      onRetry={retryFile}
+      onRemove={removeFile}
+      onCrop={cropAndSend}
+    />
   )
 
   const header = editing && (
