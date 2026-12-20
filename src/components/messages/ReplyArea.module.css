@@ -117,33 +117,37 @@
 }
 
 .dotInner {
+  position: relative;
   width: 5px;
   height: 5px;
   border-radius: 50%;
   background: var(--dsw-alias-brand-primary);
-  animation: pulse 1.5s linear infinite;
+  transition: background-color var(--ds-transition-duration) ease-out;
 
   &.inactive {
-    animation: none;
     background-color: var(--dsw-alias-label-tertiary);
   }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .dotInner:not(.inactive)::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background-color: inherit;
+    animation: pulse 1.3s cubic-bezier(0.2, 0.65, 0.35, 1) infinite;
+  }
+}
+
 @keyframes pulse {
-  0% {
+  from {
+    opacity: 0.48;
     transform: scale(1);
-    animation-timing-function: ease-out;
   }
-  40% {
-    transform: scale(1.3);
-    animation-timing-function: linear;
-  }
-  60% {
-    transform: scale(1.3);
-    animation-timing-function: ease-out;
-  }
-  100% {
-    transform: scale(1);
+  to {
+    opacity: 0;
+    transform: scale(3.2);
   }
 }
 

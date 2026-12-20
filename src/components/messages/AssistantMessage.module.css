@@ -20,6 +20,11 @@
 
 .message[data-press-menu] {
   border-radius: 12px;
+
+  /* 回复没有气泡内边距，给紧贴两侧的文字留出高亮余量。 */
+  > :global(.ds-press-pulse) {
+    inset: -4px -10px;
+  }
 }
 
 .waitingDot {

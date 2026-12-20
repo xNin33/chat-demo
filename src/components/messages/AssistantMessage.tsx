@@ -105,7 +105,6 @@ export const AssistantMessage = memo(function AssistantMessage({
     <div
       className={styles.message}
       data-press-menu={pressMenu ? '' : undefined}
-      data-press-pulse={hold.pulsing || undefined}
       {...hold.handlers}
     >
       <MessageActionMenu
@@ -228,6 +227,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           ) : null}
         </div>
       )}
+      {hold.pulse}
     </div>
   )
 })

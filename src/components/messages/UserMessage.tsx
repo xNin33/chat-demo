@@ -113,7 +113,6 @@ export const UserMessage = memo(function UserMessage({
                 message.files.some((file) => !isPreviewImage(file.name)) &&
                   styles.filesWithDocuments
               )}
-              data-press-pulse={(hold.pulsing && !message.content) || undefined}
             >
               {message.files.map((file) => (
                 <div key={file.id} className={styles.retainedFile}>
@@ -126,13 +125,15 @@ export const UserMessage = memo(function UserMessage({
                   />
                 </div>
               ))}
+              {!message.content && hold.pulse}
             </div>
           )}
           {message.content ? (
-            <div className={styles.bubble} data-press-pulse={hold.pulsing || undefined}>
+            <div className={styles.bubble}>
               <MessageFold expanded={expanded} onToggle={() => onToggleExpanded(message.id)}>
                 {message.content}
               </MessageFold>
+              {hold.pulse}
             </div>
           ) : null}
           {(!pressMenu || versions.ids.length > 1) && (

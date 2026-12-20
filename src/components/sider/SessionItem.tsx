@@ -94,7 +94,6 @@ export const SessionItem = memo(function SessionItem({
     <div
       className={clsx(styles.item, active && styles.active)}
       data-press-menu={pressMenu ? '' : undefined}
-      data-press-pulse={hold.pulsing || undefined}
       {...hold.handlers}
       onClick={() => {
         selectSession(session.id)
@@ -151,6 +150,7 @@ export const SessionItem = memo(function SessionItem({
               )}
         </Menu>
       </div>
+      {hold.pulse}
     </div>
   )
 })

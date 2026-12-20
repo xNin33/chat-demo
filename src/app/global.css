@@ -38,7 +38,7 @@ body.dark {
 body[data-ds-dark-theme] {
   --scroll-color: rgba(255, 255, 255, 0.15);
   --scroll-color-hover: rgba(255, 255, 255, 0.24);
-  --long-press-pulse-fill: rgb(255 255 255 / 9%);
+  --press-pulse-opacity: 0.23;
 }
 
 [data-motion="fade"] {
@@ -54,21 +54,39 @@ body[data-ds-dark-theme] {
   user-select: none;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  [data-press-pulse]::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    background-color: var(--long-press-pulse-fill, rgb(0 0 0 / 7%));
-    pointer-events: none;
-    animation: ds-press-pulse 180ms ease-in-out both;
-  }
+.ds-press-pulse {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
 }
 
-@keyframes ds-press-pulse {
-  0%, 100% { opacity: 0; }
-  45% { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  /* 裁切层跟随气泡，只有触点周围的小范围渐变参与动画。 */
+  .ds-press-pulse::after {
+    content: '';
+    position: absolute;
+    top: var(--press-y, 50%);
+    left: var(--press-x, 50%);
+    width: min(124vw, 520px);
+    aspect-ratio: 1;
+    background: radial-gradient(closest-side, var(--dsw-alias-brand-text) 6%, transparent);
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.08);
+    /* 提前松手时从当前大小淡出，等完全透明再复位。 */
+    transition:
+      opacity 140ms ease-out,
+      transform 0ms 140ms;
+  }
+
+  .ds-press-pulse[data-press-pulse]::after {
+    opacity: var(--press-pulse-opacity, 0.17);
+    transform: translate(-50%, -50%) scale(1);
+    transition:
+      opacity 100ms ease-out,
+      transform 320ms cubic-bezier(0.18, 0.65, 0.26, 1);
+  }
 }
 
 @keyframes ds-fade-in {
